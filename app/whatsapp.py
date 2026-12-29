@@ -112,6 +112,21 @@ async def enviar_documento(para: str, conteudo: bytes, nome: str, legenda: str =
         })
 
 
+async def enviar_midia(para: str, conteudo: bytes, mime: str, nome: str, legenda: str = ""):
+    """Manda imagem (foto do comprovante) ou documento (PDF) com legenda."""
+    if not mime.startswith("image/"):
+        return await enviar_documento(para, conteudo, nome, legenda, mime)
+    async with httpx.AsyncClient(timeout=60) as c:
+        up = await c.post(_url(f"{config.WA_PHONE_NUMBER_ID}/media"), headers=_headers(),
+                          data={"messaging_product": "whatsapp", "type": mime},
+                          files={"file": (nome, conteudo, mime)})
+        up.raise_for_status()
+        return await c.post(_url(f"{config.WA_PHONE_NUMBER_ID}/messages"), headers=_headers(), json={
+            "messaging_product": "whatsapp", "to": para, "type": "image",
+            "image": {"id": up.json()["id"], "caption": legenda[:1000]},
+        })
+
+
 async def marcar_lida(message_id: str):
     async with httpx.AsyncClient(timeout=15) as c:
         await c.post(_url(f"{config.WA_PHONE_NUMBER_ID}/messages"), headers=_headers(), json={

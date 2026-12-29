@@ -1,6 +1,7 @@
 """Avisos automáticos (vencimentos) e fechamento do mês em PDF."""
 import io
 import logging
+import os
 from datetime import date, timedelta
 
 from reportlab.lib import colors
@@ -106,7 +107,15 @@ async def job_fretes():
 async def enviar_fila():
     for item in db.rows("SELECT * FROM saida_whatsapp WHERE enviado=0 ORDER BY id LIMIT 50"):
         try:
-            await whatsapp.enviar_aviso(item["para"], item["texto"])
+            if item.get("arquivo") and os.path.exists(item["arquivo"]):
+                with open(item["arquivo"], "rb") as fh:
+                    r = await whatsapp.enviar_midia(item["para"], fh.read(), item.get("mime") or "application/pdf",
+                                                    item.get("nome_arquivo") or "comprovante", item["texto"])
+                if getattr(r, "status_code", 200) >= 400:  # fora da janela de 24h: manda o aviso em texto
+                    log.warning("mídia não foi (%s): %s", r.status_code, r.text[:300])
+                    await whatsapp.enviar_aviso(item["para"], item["texto"] + "\n(o comprovante está com o financeiro)")
+            else:
+                await whatsapp.enviar_aviso(item["para"], item["texto"])
             db.execute("UPDATE saida_whatsapp SET enviado=1 WHERE id=?", (item["id"],))
         except Exception:
             log.exception("falha ao enviar item %s da fila", item["id"])

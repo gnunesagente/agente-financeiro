@@ -107,6 +107,19 @@ CREATE TABLE IF NOT EXISTS saida_whatsapp (     -- mensagens a enviar (avisos ge
     enviado INTEGER DEFAULT 0,
     criado_em TEXT DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS pedidos_vale (    -- funcionário pede vale pelo WhatsApp, dono aprova
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fornecedor_id INTEGER NOT NULL,     -- cadastro do funcionário (tabela fornecedores, tipo funcionario)
+    valor REAL NOT NULL,
+    motivo TEXT,
+    status TEXT DEFAULT 'pendente' CHECK (status IN ('pendente','aprovado','recusado','pago','cancelado')),
+    valor_aprovado REAL,
+    decidido_por TEXT,
+    resposta TEXT,
+    vale_id INTEGER,
+    criado_em TEXT DEFAULT (datetime('now','localtime')),
+    decidido_em TEXT
+);
 CREATE TABLE IF NOT EXISTS mensagens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     numero TEXT NOT NULL,
@@ -141,6 +154,12 @@ def conn():
 def init():
     with conn() as c:
         c.executescript(SCHEMA)
+        # colunas novas em bancos já existentes
+        for col in ("arquivo TEXT", "mime TEXT", "nome_arquivo TEXT"):
+            try:
+                c.execute(f"ALTER TABLE saida_whatsapp ADD COLUMN {col}")
+            except Exception:
+                pass
 
 
 def rows(sql: str, params=()) -> list[dict]:
@@ -192,5 +211,7 @@ def hoje() -> str:
     return date.today().isoformat()
 
 
-def enfileirar(para: str, texto: str):
-    execute("INSERT INTO saida_whatsapp (para, texto) VALUES (?,?)", (para, texto))
+def enfileirar(para: str, texto: str, arquivo: str | None = None, mime: str | None = None, nome_arquivo: str | None = None):
+    """Mensagem para mandar depois; se tiver arquivo, vai como imagem/documento com o texto de legenda."""
+    execute("INSERT INTO saida_whatsapp (para, texto, arquivo, mime, nome_arquivo) VALUES (?,?,?,?,?)",
+            (para, texto, arquivo, mime, nome_arquivo))

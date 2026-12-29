@@ -1,12 +1,28 @@
 """Fornecedores e freteiros: cadastro com aprovação, cobranças recebidas e fechamento semanal de fretes."""
+import contextvars
 import json
+import os
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from . import config, db
-from .tools import brl, hoje
+from .tools import _registrar_vale, brl, hoje, proximo_pagamento
 
-FRETEIRO, FORNECEDOR = "freteiro", "fornecedor"
+FRETEIRO, FORNECEDOR, FUNCIONARIO = "freteiro", "fornecedor", "funcionario"
+
+# Mídia (foto/PDF) que veio na mensagem que está sendo processada agora — usada para repassar comprovantes.
+midia_atual: contextvars.ContextVar = contextvars.ContextVar("midia_atual", default=None)
+
+# Mensagens prontas para o funcionário (o agente manda exatamente estas)
+MSG_VALE_RECEBIDO = ("Oi, {nome}! Recebi seu pedido de vale de *{valor}* 😊\n"
+                     "Já encaminhei para a aprovação e assim que tiver a resposta eu te aviso por aqui. "
+                     "Obrigada pela paciência!")
+MSG_VALE_APROVADO = ("Boa notícia, {nome}! Seu vale de *{valor}* foi aprovado ✅\n"
+                     "Assim que o Pix for feito, eu te mando o comprovante por aqui.")
+MSG_VALE_RECUSADO = ("Oi, {nome}. Desta vez não foi possível liberar o vale de *{valor}*."
+                     "{motivo} Se precisar, fale direto com o Renan. 🙏")
+MSG_VALE_PAGO = ("Prontinho, {nome}! Seu vale de *{valor}* foi pago 💸\n"
+                 "Segue o comprovante. Ele será descontado no pagamento do dia *{desconto}*.")
 
 
 def so_numeros(s: str | None) -> str:
@@ -36,8 +52,8 @@ TOOLS_EXTERNO_CADASTRO = [{
     "input_schema": {"type": "object", "properties": {
         "nome": {"type": "string"}, "documento": {"type": "string"},
         "pix": {"type": "string"}, "banco": {"type": "string"},
-        "tipo": {"type": "string", "enum": [FORNECEDOR, FRETEIRO]},
-        "observacao": {"type": "string", "description": "o que fornece / serviço"}},
+        "tipo": {"type": "string", "enum": [FORNECEDOR, FRETEIRO, FUNCIONARIO]},
+        "observacao": {"type": "string", "description": "o que fornece / serviço / função do funcionário"}},
         "required": ["nome", "documento", "pix", "tipo"]},
 }]
 
@@ -68,6 +84,64 @@ TOOLS_FORNECEDOR = [
                          "required": ["novos_dados"]},
     },
 ]
+
+
+TOOLS_FUNCIONARIO = [
+    {
+        "name": "pedir_vale",
+        "description": "Funcionário cadastrado pede um vale (adiantamento). Envia o pedido para o Renan/Anderson aprovarem. "
+                       "Responda ao funcionário com o campo 'mensagem_para_funcionario' do resultado, sem mudar.",
+        "input_schema": {"type": "object", "properties": {
+            "valor": {"type": "number"}, "motivo": {"type": "string", "description": "se o funcionário disser"}},
+            "required": ["valor"]},
+    },
+    {
+        "name": "meus_pedidos_vale",
+        "description": "Mostra ao funcionário a situação dos pedidos de vale DELE (pendente/aprovado/pago) e o total em aberto dele.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+]
+
+
+def _nome_curto(nome: str) -> str:
+    return (nome or "").split()[0].title() if nome else ""
+
+
+def _vales_abertos(nome: str) -> float:
+    r = db.rows("SELECT coalesce(sum(valor),0) t FROM vales WHERE lower(funcionario)=lower(?) AND descontado=0", (nome.strip(),))
+    return round(r[0]["t"], 2)
+
+
+def _pedir_vale(a, numero):
+    f = por_numero(numero)
+    valor = float(a["valor"])
+    if valor <= 0:
+        return {"ok": False, "erro": "valor inválido"}
+    pend = db.rows("SELECT * FROM pedidos_vale WHERE fornecedor_id=? AND status IN ('pendente','aprovado')", (f["id"],))
+    if pend:
+        p = pend[0]
+        return {"ok": False, "erro": "já existe um pedido em andamento",
+                "mensagem_para_funcionario": f"Oi, {_nome_curto(f['nome'])}! Seu pedido de vale de *{brl(p['valor'])}* "
+                                             "ainda está em análise. Assim que tiver a resposta eu te aviso por aqui. 😊"}
+    pid = db.execute("INSERT INTO pedidos_vale (fornecedor_id, valor, motivo) VALUES (?,?,?)", (f["id"], valor, a.get("motivo")))
+    aberto = _vales_abertos(f["nome"])
+    desconto = date.fromisoformat(proximo_pagamento(hoje())).strftime("%d/%m")
+    avisar_admins(
+        f"💵 *Pedido de vale #{pid}*\n{f['nome']} pediu *{brl(valor)}*"
+        + (f"\nMotivo: {a['motivo']}" if a.get("motivo") else "")
+        + f"\nVales em aberto dele: {brl(aberto)} (desconto no dia {desconto})"
+        + f"\nPix: {f['pix'] or '-'}\n\n"
+        f"Responda *aprovar vale {pid}* ou *recusar vale {pid}*.\n"
+        f"Depois do Pix, me mande o comprovante com *vale {pid}* que eu repasso para ele.")
+    return {"ok": True, "pedido_id": pid,
+            "mensagem_para_funcionario": MSG_VALE_RECEBIDO.format(nome=_nome_curto(f["nome"]), valor=brl(valor))}
+
+
+def _meus_pedidos(a, numero):
+    f = por_numero(numero)
+    ped = db.rows("SELECT id, valor, valor_aprovado, status, criado_em FROM pedidos_vale WHERE fornecedor_id=? ORDER BY id DESC LIMIT 5", (f["id"],))
+    return {"pedidos": ped, "total_vales_em_aberto": _vales_abertos(f["nome"]),
+            "desconto_no_dia": date.fromisoformat(proximo_pagamento(hoje())).strftime("%d/%m")}
 
 
 def _solicitar_cadastro(a, numero):
@@ -130,6 +204,8 @@ EXEC_EXTERNO = {
     "registrar_cobranca": _registrar_cobranca,
     "registrar_entrega_freteiro": _registrar_entrega_freteiro,
     "pedir_alteracao_dados": _pedir_alteracao,
+    "pedir_vale": _pedir_vale,
+    "meus_pedidos_vale": _meus_pedidos,
 }
 
 
@@ -158,8 +234,20 @@ TOOLS_ADMIN = [
      "input_schema": {"type": "object", "properties": {
          "nome": {"type": "string"}, "numero_whatsapp": {"type": "string", "description": "com DDD, ex.: 11999998888"},
          "documento": {"type": "string"}, "pix": {"type": "string"}, "banco": {"type": "string"},
-         "tipo": {"type": "string", "enum": [FORNECEDOR, FRETEIRO]},
+         "tipo": {"type": "string", "enum": [FORNECEDOR, FRETEIRO, FUNCIONARIO]},
          "empresa": {"type": "string", "enum": ["RENAN", "GNUNES", "AMBAS"]}}, "required": ["nome", "tipo"]}},
+    {"name": "listar_pedidos_vale", "description": "Lista os pedidos de vale dos funcionários (padrão: pendentes e aprovados ainda não pagos).",
+     "input_schema": {"type": "object", "properties": {"status": {"type": "string"}}}},
+    {"name": "aprovar_pedido_vale", "description": "Aprova o pedido de vale (só quando o Renan/Anderson mandarem). Pode aprovar valor menor. Avisa o funcionário.",
+     "input_schema": {"type": "object", "properties": {"pedido_id": {"type": "integer"}, "valor": {"type": "number", "description": "se aprovar valor diferente"}},
+                      "required": ["pedido_id"]}},
+    {"name": "recusar_pedido_vale", "description": "Recusa o pedido de vale e avisa o funcionário com educação.",
+     "input_schema": {"type": "object", "properties": {"pedido_id": {"type": "integer"}, "motivo": {"type": "string", "description": "opcional, vai para o funcionário"}},
+                      "required": ["pedido_id"]}},
+    {"name": "pagar_pedido_vale", "description": "Use quando o Renan/Anderson mandarem o COMPROVANTE do Pix do vale (foto/PDF nesta mensagem). "
+                                                  "Registra o vale (desconto no dia 15/30) e repassa o comprovante ao funcionário. Não lance como despesa.",
+     "input_schema": {"type": "object", "properties": {"pedido_id": {"type": "integer"}, "valor": {"type": "number", "description": "valor do comprovante, se diferente"},
+                      "data": {"type": "string", "description": "data do Pix AAAA-MM-DD"}}, "required": ["pedido_id"]}},
     {"name": "aprovar_alteracao_dados", "description": "Aceita a troca de Pix/conta pedida pelo fornecedor (só depois de confirmada por ligação).",
      "input_schema": {"type": "object", "properties": {"fornecedor_id": {"type": "integer"}}, "required": ["fornecedor_id"]}},
     {"name": "confirmar_cobrancas", "description": "Confirma cobranças 'a confirmar' (passam para contas a pagar abertas). Pode também ajustar o vencimento.",
@@ -183,6 +271,82 @@ TOOLS_ADMIN = [
 ]
 
 
+def _pedido(pid):
+    r = db.rows("""SELECT p.*, f.nome, f.numero, f.pix FROM pedidos_vale p JOIN fornecedores f ON f.id=p.fornecedor_id
+                   WHERE p.id=?""", (pid,))
+    return r[0] if r else None
+
+
+def _listar_pedidos_vale(a, autor):
+    if a.get("status"):
+        cond, p = "p.status=?", (a["status"],)
+    else:
+        cond, p = "p.status IN ('pendente','aprovado')", ()
+    return {"pedidos": db.rows(f"""SELECT p.id, f.nome, p.valor, p.valor_aprovado, p.motivo, p.status, p.criado_em
+                                   FROM pedidos_vale p JOIN fornecedores f ON f.id=p.fornecedor_id WHERE {cond} ORDER BY p.id""", p)}
+
+
+def _agora():
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def _aprovar_pedido_vale(a, autor):
+    p = _pedido(a["pedido_id"])
+    if not p or p["status"] != "pendente":
+        return {"ok": False, "erro": "pedido não encontrado ou já decidido", "pedido": p}
+    valor = float(a.get("valor") or p["valor"])
+    db.execute("UPDATE pedidos_vale SET status='aprovado', valor_aprovado=?, decidido_por=?, decidido_em=? WHERE id=?",
+               (valor, autor, _agora(), p["id"]))
+    if p["numero"]:
+        db.enfileirar(p["numero"], MSG_VALE_APROVADO.format(nome=_nome_curto(p["nome"]), valor=brl(valor)))
+    return {"ok": True, "aprovado": p["nome"], "valor": valor, "pix": p["pix"],
+            "lembrete": f"Depois do Pix, mande o comprovante com 'vale {p['id']}'."}
+
+
+def _recusar_pedido_vale(a, autor):
+    p = _pedido(a["pedido_id"])
+    if not p or p["status"] not in ("pendente", "aprovado"):
+        return {"ok": False, "erro": "pedido não encontrado ou já finalizado"}
+    db.execute("UPDATE pedidos_vale SET status='recusado', decidido_por=?, resposta=?, decidido_em=? WHERE id=?",
+               (autor, a.get("motivo"), _agora(), p["id"]))
+    if p["numero"]:
+        m = (a.get("motivo") or "").strip().rstrip(".")
+        motivo = f" Motivo: {m[0].upper() + m[1:]}." if m else ""
+        db.enfileirar(p["numero"], MSG_VALE_RECUSADO.format(nome=_nome_curto(p["nome"]), valor=brl(p["valor"]), motivo=motivo))
+    return {"ok": True, "recusado": p["nome"]}
+
+
+def _pagar_pedido_vale(a, autor):
+    p = _pedido(a["pedido_id"])
+    if not p or p["status"] not in ("pendente", "aprovado"):
+        return {"ok": False, "erro": "pedido não encontrado ou já pago/recusado"}
+    valor = float(a.get("valor") or p["valor_aprovado"] or p["valor"])
+    data = a.get("data") or hoje().isoformat()
+    r = _registrar_vale({"data": data, "funcionario": p["nome"], "valor": valor,
+                         "observacao": f"pedido #{p['id']} pelo WhatsApp"}, autor)
+    db.execute("UPDATE pedidos_vale SET status='pago', valor_aprovado=?, vale_id=?, decidido_por=coalesce(decidido_por,?), "
+               "decidido_em=coalesce(decidido_em,?) WHERE id=?", (valor, r["vale_id"], autor, _agora(), p["id"]))
+    desconto = date.fromisoformat(r["descontar_em"]).strftime("%d/%m")
+    texto = MSG_VALE_PAGO.format(nome=_nome_curto(p["nome"]), valor=brl(valor), desconto=desconto)
+    midia = midia_atual.get()
+    comprovante = False
+    if p["numero"]:
+        if midia:
+            dados, mime = midia
+            ext = "pdf" if "pdf" in mime else ("png" if "png" in mime else "jpg")
+            pasta = os.path.join(os.path.dirname(config.DB_PATH) or ".", "comprovantes")
+            os.makedirs(pasta, exist_ok=True)
+            caminho = os.path.join(pasta, f"vale_{p['id']}.{ext}")
+            with open(caminho, "wb") as fh:
+                fh.write(dados)
+            db.enfileirar(p["numero"], texto, arquivo=caminho, mime=mime, nome_arquivo=f"comprovante_vale_{p['id']}.{ext}")
+            comprovante = True
+        else:
+            db.enfileirar(p["numero"], texto.replace("Segue o comprovante. ", ""))
+    return {"ok": True, "funcionario": p["nome"], "valor": valor, "descontar_em": r["descontar_em"],
+            "total_vales_em_aberto": r["total_aberto"], "comprovante_enviado": comprovante}
+
+
 def _listar_cadastros(a, autor):
     sql, p = "SELECT id,nome,documento,tipo,pix,banco,empresa,status,numero FROM fornecedores WHERE 1=1", []
     for k in ("status", "tipo"):
@@ -199,8 +363,12 @@ def _aprovar_cadastro(a, autor):
     db.execute("UPDATE fornecedores SET status='aprovado', empresa=coalesce(?,empresa), aprovado_por=? WHERE id=?",
                (a.get("empresa"), autor, f["id"]))
     if f["numero"]:
-        db.enfileirar(f["numero"], f"✅ Cadastro aprovado, {f['nome']}! A partir de agora pode enviar notas, boletos"
-                                   + (" e o resumo das suas entregas" if f["tipo"] == FRETEIRO else "") + " por aqui.")
+        if f["tipo"] == FUNCIONARIO:
+            db.enfileirar(f["numero"], f"✅ Pronto, {_nome_curto(f['nome'])}! Seu cadastro foi aprovado. "
+                                       "Quando precisar de um vale, é só me pedir por aqui. 😊")
+        else:
+            db.enfileirar(f["numero"], f"✅ Cadastro aprovado, {f['nome']}! A partir de agora pode enviar notas, boletos"
+                                       + (" e o resumo das suas entregas" if f["tipo"] == FRETEIRO else "") + " por aqui.")
     return {"ok": True, "aprovado": f["nome"]}
 
 
@@ -357,4 +525,8 @@ EXEC_ADMIN = {
     "listar_entregas": _listar_entregas,
     "gerar_fechamento_fretes": _gerar_fechamento,
     "aprovar_fechamento_frete": _aprovar_fechamento,
+    "listar_pedidos_vale": _listar_pedidos_vale,
+    "aprovar_pedido_vale": _aprovar_pedido_vale,
+    "recusar_pedido_vale": _recusar_pedido_vale,
+    "pagar_pedido_vale": _pagar_pedido_vale,
 }

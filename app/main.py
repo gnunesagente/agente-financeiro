@@ -158,6 +158,7 @@ async def processar(m: dict):
                         return
                 else:
                     midia = (dados, mime)
+            fornecedores.midia_atual.set(midia)  # para repassar comprovante (ex.: vale do funcionário)
             conteudo = agent.montar_conteudo(texto, midia, m["tipo"], m.get("arquivo"))
             resposta = await asyncio.to_thread(agent.responder, numero, nome, conteudo, m["id"], externo)
             if resposta:

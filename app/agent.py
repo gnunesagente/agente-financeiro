@@ -141,7 +141,14 @@ def _executar_admin(nome_tool, args, autor):
 def contexto_externo(numero: str) -> tuple[str, list, callable]:
     """Prompt, ferramentas e executor para quem NÃO é dono (fornecedor/freteiro/desconhecido)."""
     f = fornecedores.por_numero(numero)
-    if f and f["status"] == "aprovado":
+    if f and f["status"] == "aprovado" and f["tipo"] == fornecedores.FUNCIONARIO:
+        situacao = (f"- Esta pessoa é **FUNCIONÁRIO cadastrado**: {f['nome']}.\n"
+                    "- Ela só pode PEDIR VALE (`pedir_vale`) e ver os próprios pedidos/vales (`meus_pedidos_vale`).\n"
+                    "- Ao pedir vale, responda exatamente com o texto de `mensagem_para_funcionario` que a ferramenta devolver.\n"
+                    "- Nunca diga se tem dinheiro em caixa, nem fale de outros funcionários ou valores da empresa.\n"
+                    "- Não aceita notas/boletos de funcionário; outros assuntos: \"Vou passar para o Renan.\"")
+        ferramentas = fornecedores.TOOLS_FUNCIONARIO
+    elif f and f["status"] == "aprovado":
         situacao = (f"- Esta pessoa é um **{f['tipo']} CADASTRADO e APROVADO**: {f['nome']} (CPF/CNPJ {f['documento'] or '-'}).\n"
                     "- Pode receber notas, boletos, cobranças e (se freteiro) as entregas.")
         ferramentas = fornecedores.TOOLS_FORNECEDOR

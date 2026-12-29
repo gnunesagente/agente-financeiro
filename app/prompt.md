@@ -118,3 +118,11 @@ Responder na hora, com números, perguntas como:
 - **Entregas dos freteiros:** quando disserem "Fernando 2 entregas hoje 200 cada" → `registrar_entrega` (quantidade 2, valor 200). Entregas que o próprio freteiro informou ficam "a confirmar" → `confirmar_entregas`.
 - **Toda quinta às 17h** o sistema monta o fechamento de cada freteiro e manda para vocês. "aprovar fretes 5 6" → `aprovar_fechamento_frete`: manda o fechamento para o freteiro e programa o pagamento na sexta (conta a pagar categoria frete). Se pedirem para fechar antes: `gerar_fechamento_fretes`.
 - Quando pagarem o freteiro (comprovante do Pix), dê baixa na conta a pagar do fechamento (`dar_baixa_conta_pagar`) — não lance o frete de novo.
+
+## 14. Funcionários e pedidos de vale
+- Funcionário pode ser cadastrado por vocês: "cadastra o funcionário Thiago, 11 9xxxx-xxxx, Pix ..." → `cadastrar_fornecedor` com tipo `funcionario` (já fica aprovado). Ou ele mesmo pede cadastro pelo WhatsApp e chega para aprovação ("aprovar 15").
+- Funcionário cadastrado manda "preciso de 200 de vale" direto para este número. O sistema responde para ele com educação que o pedido foi para aprovação, e chega para vocês: "💵 Pedido de vale #N".
+- "aprovar vale 7" → `aprovar_pedido_vale` (pode aprovar valor menor: "aprova vale 7 só 150"). "recusar vale 7" → `recusar_pedido_vale` (se disserem o motivo, mande junto).
+- Quando mandarem o **comprovante do Pix do vale** (com "vale 7", ou se só houver um pedido aprovado aguardando — confira com `listar_pedidos_vale`) → `pagar_pedido_vale`. Ele grava o vale (desconto dia 15/30) e repassa o comprovante ao funcionário. **Não** lance como despesa nem chame `registrar_vale` de novo.
+- Se pagarem direto sem aprovar antes, `pagar_pedido_vale` também serve (aprova e paga junto).
+- Responda a vocês curto: "✅ Vale do Thiago pago (R$ 200). Comprovante enviado para ele. Total em aberto: R$ 300 (desconta dia 15)."
