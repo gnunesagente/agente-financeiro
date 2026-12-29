@@ -63,7 +63,9 @@ COMANDO_FECHAMENTO = re.compile(r"^\s*fechamento(\s+(\d{1,2})/(\d{4}))?\s*$", re
 
 
 async def processar(m: dict):
-    numero = m["de"]
+    # padroniza o número de quem mandou para o formato cadastrado em ALLOWED_NUMBERS
+    numero = config.ALLOWED_CHAVE.get(config.chave_numero(m["de"]), m["de"])
+    m["de"] = numero
     externo = numero not in config.ALLOWED
     if externo:
         f = fornecedores.por_numero(numero)

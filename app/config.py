@@ -24,6 +24,18 @@ for item in _list("ALLOWED_NUMBERS"):
     num, _, nome = item.partition(":")
     ALLOWED[num.strip()] = (nome or num).strip()
 
+
+
+def chave_numero(n: str) -> str:
+    """Número só com dígitos e sem o 9 do celular BR (a Meta às vezes manda com, às vezes sem)."""
+    d = "".join(c for c in str(n) if c.isdigit())
+    if d.startswith("55") and len(d) == 13 and d[4] == "9":
+        d = d[:4] + d[5:]
+    return d
+
+
+ALLOWED_CHAVE = {chave_numero(k): k for k in ALLOWED}
+
 # --- Claude (Anthropic) ---
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5")
