@@ -1,0 +1,108 @@
+"""Servidor do Agente Financeiro: recebe o webhook do WhatsApp e agenda os avisos."""
+import asyncio
+import logging
+import re
+from contextlib import asynccontextmanager
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.responses import PlainTextResponse
+
+from . import agent, config, db, fornecedores, relatorios, tools, whatsapp
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("main")
+agenda = AsyncIOScheduler(timezone=config.TZ)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.init()
+    h = config.HORA_AVISO
+    agenda.add_job(relatorios.job_vencimentos_diario, "cron", hour=h, minute=0, id="vencimentos")
+    agenda.add_job(relatorios.job_semana, "cron", day_of_week="mon", hour=h, minute=5, id="semana")
+    agenda.add_job(relatorios.job_fechamento, "cron", hour=18, minute=0, id="fechamento")
+    agenda.add_job(relatorios.job_fretes, "cron", day_of_week="thu", hour=17, minute=0, id="fretes")
+    agenda.add_job(relatorios.enviar_fila, "interval", minutes=1, id="fila")
+    agenda.start()
+    log.info("Agente Financeiro iniciado. Números autorizados: %s", list(config.ALLOWED.values()))
+    yield
+    agenda.shutdown()
+
+
+app = FastAPI(title="Agente Financeiro", lifespan=lifespan)
+_locks: dict[str, asyncio.Lock] = {}
+
+
+@app.get("/")
+def saude():
+    return {"ok": True, "servico": "agente-financeiro"}
+
+
+@app.get("/webhook")
+def verificar(request: Request):
+    """A Meta chama esta rota uma vez para validar o webhook."""
+    q = request.query_params
+    if q.get("hub.mode") == "subscribe" and q.get("hub.verify_token") == config.WA_VERIFY_TOKEN:
+        return PlainTextResponse(q.get("hub.challenge", ""))
+    raise HTTPException(403, "token inválido")
+
+
+@app.post("/webhook")
+async def receber(request: Request, bg: BackgroundTasks):
+    corpo = await request.body()
+    if not whatsapp.assinatura_valida(corpo, request.headers.get("X-Hub-Signature-256")):
+        raise HTTPException(401, "assinatura inválida")
+    payload = await request.json()
+    for m in whatsapp.extrair_mensagens(payload):
+        bg.add_task(processar, m)
+    return {"ok": True}  # responde rápido; o processamento continua em segundo plano
+
+
+COMANDO_FECHAMENTO = re.compile(r"^\s*fechamento(\s+(\d{1,2})/(\d{4}))?\s*$", re.I)
+
+
+async def processar(m: dict):
+    numero = m["de"]
+    externo = numero not in config.ALLOWED
+    if externo:
+        f = fornecedores.por_numero(numero)
+        nome = (f or {}).get("nome") or m.get("nome") or numero
+    else:
+        nome = config.ALLOWED[numero]
+    lock = _locks.setdefault(numero, asyncio.Lock())
+    async with lock:  # uma mensagem por vez para cada pessoa
+        if db.mensagem_ja_processada(m["id"]):
+            return  # a Meta às vezes reenvia o mesmo webhook
+        try:
+            await whatsapp.marcar_lida(m["id"])
+            # comando direto: "fechamento" ou "fechamento 12/2026"
+            cmd = COMANDO_FECHAMENTO.match(m.get("texto") or "") if (m["tipo"] == "text" and not externo) else None
+            if cmd:
+                hoje = tools.hoje()
+                mes, ano = (int(cmd.group(2)), int(cmd.group(3))) if cmd.group(1) else (hoje.month, hoje.year)
+                db.salvar_mensagem(numero, "user", [{"type": "text", "text": m["texto"]}], m["id"])
+                await whatsapp.enviar_texto(numero, f"Gerando o fechamento de {mes:02d}/{ano}…")
+                await relatorios.enviar_fechamento(ano, mes, para=[numero])
+                return
+
+            midia = None
+            texto = m.get("texto")
+            if m.get("media_id"):
+                dados, mime = await whatsapp.baixar_midia(m["media_id"])
+                if m["tipo"] == "audio":
+                    transcrito = await agent.transcrever_audio(dados, mime)
+                    texto = f"[áudio transcrito] {transcrito}" if transcrito else None
+                    if not texto:
+                        await whatsapp.enviar_texto(numero, "Ainda não consigo ouvir áudio. Pode mandar por texto?")
+                        return
+                else:
+                    midia = (dados, mime)
+            conteudo = agent.montar_conteudo(texto, midia, m["tipo"], m.get("arquivo"))
+            resposta = await asyncio.to_thread(agent.responder, numero, nome, conteudo, m["id"], externo)
+            if resposta:
+                await whatsapp.enviar_texto(numero, resposta)
+            await relatorios.enviar_fila()  # avisos gerados pelas ferramentas (cadastros, cobranças, fretes)
+        except Exception:
+            log.exception("erro processando mensagem %s", m.get("id"))
+            await whatsapp.enviar_texto(numero, "⚠️ Deu um erro aqui. Pode mandar de novo daqui a pouco?")
