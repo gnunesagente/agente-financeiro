@@ -3,6 +3,7 @@ import base64
 import json
 import asyncio
 import os
+import shutil
 import tempfile
 import threading
 import logging
@@ -70,7 +71,11 @@ def _whisper_local():
     with _whisper_lock:
         if _whisper is None:
             from faster_whisper import WhisperModel
-            pasta = os.path.join(os.path.dirname(config.DB_PATH) or ".", "whisper")
+            # baixa no disco do container (o volume /data é pequeno e guarda só o banco)
+            antigo = os.path.join(os.path.dirname(config.DB_PATH) or ".", "whisper")
+            shutil.rmtree(antigo, ignore_errors=True)
+            pasta = os.getenv("WHISPER_DIR", "/tmp/whisper")
+            os.environ.setdefault("HF_HOME", "/tmp/hf")
             _whisper = WhisperModel(config.WHISPER_MODELO, device="cpu", compute_type="int8", download_root=pasta)
             log.info("Whisper local carregado (%s)", config.WHISPER_MODELO)
         return _whisper
