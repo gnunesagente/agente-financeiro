@@ -18,6 +18,28 @@ _client = None
 DIAS = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"]
 
 
+_modelo = None
+
+
+def modelo() -> str:
+    """Usa CLAUDE_MODEL se existir na conta; senão escolhe o Sonnet mais novo disponível."""
+    global _modelo
+    if _modelo:
+        return _modelo
+    try:
+        ids = [m.id for m in client().models.list(limit=100)]
+        log.info("Modelos disponíveis: %s", ids)
+        if config.CLAUDE_MODEL in ids:
+            _modelo = config.CLAUDE_MODEL
+        else:
+            _modelo = next((i for i in ids if "sonnet" in i), ids[0])
+            log.warning("CLAUDE_MODEL %s não existe; usando %s", config.CLAUDE_MODEL, _modelo)
+    except Exception as e:
+        log.warning("Não consegui listar os modelos (%s); usando %s", e, config.CLAUDE_MODEL)
+        return config.CLAUDE_MODEL
+    return _modelo
+
+
 def client() -> anthropic.Anthropic:
     global _client
     if _client is None:
@@ -110,7 +132,7 @@ def responder(numero: str, nome: str, conteudo: list, wa_id: str | None = None, 
     for _ in range(10):  # limite de rodadas de ferramenta
         kw = {"tools": ferramentas} if ferramentas else {}
         resp = client().messages.create(
-            model=config.CLAUDE_MODEL, max_tokens=2000,
+            model=modelo(), max_tokens=2000,
             system=system_prompt(nome, base), messages=msgs, **kw,
         )
         if resp.stop_reason != "tool_use":
@@ -132,7 +154,7 @@ def responder(numero: str, nome: str, conteudo: list, wa_id: str | None = None, 
 def gerar_texto(instrucao: str, dados: dict) -> str:
     """Usado pelos relatórios automáticos (avisos do dia e fechamento)."""
     resp = client().messages.create(
-        model=config.CLAUDE_MODEL, max_tokens=2500, system=system_prompt("relatório automático"),
+        model=modelo(), max_tokens=2500, system=system_prompt("relatório automático"),
         messages=[{"role": "user", "content": f"{instrucao}\n\nDADOS (JSON):\n{json.dumps(dados, ensure_ascii=False, default=str)}"}],
     )
     return "\n".join(b.text for b in resp.content if b.type == "text").strip()

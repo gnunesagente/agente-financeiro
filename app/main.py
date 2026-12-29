@@ -49,6 +49,7 @@ async def conferir_whatsapp():
             log.info("Status do número: %s %s", r.status_code, r.text[:400])
     except Exception as e:  # nunca derruba o servidor
         log.warning("Falha ao conferir o WhatsApp: %s", e)
+    log.info("Modelo do Claude em uso: %s", await asyncio.to_thread(agent.modelo))
 
 
 app = FastAPI(title="Agente Financeiro", lifespan=lifespan)
