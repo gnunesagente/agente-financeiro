@@ -26,8 +26,29 @@ async def lifespan(app: FastAPI):
     agenda.add_job(relatorios.enviar_fila, "interval", minutes=1, id="fila")
     agenda.start()
     log.info("Agente Financeiro iniciado. Números autorizados: %s", list(config.ALLOWED.values()))
+    asyncio.create_task(conferir_whatsapp())
     yield
     agenda.shutdown()
+
+
+async def conferir_whatsapp():
+    """Na partida: assina a conta do WhatsApp no app (para o webhook receber) e mostra o status do número."""
+    import httpx
+    if not config.WA_TOKEN:
+        log.warning("WA_TOKEN vazio: não dá para conferir o WhatsApp")
+        return
+    base = f"https://graph.facebook.com/{config.WA_API_VERSION}"
+    cab = {"Authorization": f"Bearer {config.WA_TOKEN}"}
+    try:
+        async with httpx.AsyncClient(timeout=20) as c:
+            if config.WA_WABA_ID:
+                r = await c.post(f"{base}/{config.WA_WABA_ID}/subscribed_apps", headers=cab)
+                log.info("Assinatura da conta WhatsApp no app: %s %s", r.status_code, r.text[:300])
+            r = await c.get(f"{base}/{config.WA_PHONE_NUMBER_ID}", headers=cab,
+                            params={"fields": "display_phone_number,verified_name,status,code_verification_status,quality_rating,platform_type,name_status"})
+            log.info("Status do número: %s %s", r.status_code, r.text[:400])
+    except Exception as e:  # nunca derruba o servidor
+        log.warning("Falha ao conferir o WhatsApp: %s", e)
 
 
 app = FastAPI(title="Agente Financeiro", lifespan=lifespan)

@@ -13,6 +13,7 @@ WA_PHONE_NUMBER_ID = os.getenv("WA_PHONE_NUMBER_ID", "")  # ID do número do Fin
 WA_VERIFY_TOKEN = os.getenv("WA_VERIFY_TOKEN", "")    # senha que você inventa p/ validar o webhook
 WA_APP_SECRET = os.getenv("WA_APP_SECRET", "")        # para conferir a assinatura do webhook
 WA_API_VERSION = os.getenv("WA_API_VERSION", "v21.0")
+WA_WABA_ID = os.getenv("WA_WABA_ID", "1101833462936029")  # ID da conta do WhatsApp Business
 # Template aprovado na Meta para mandar avisos fora da janela de 24h (1 variável {{1}} com o texto)
 WA_TEMPLATE_AVISO = os.getenv("WA_TEMPLATE_AVISO", "aviso_financeiro")
 WA_TEMPLATE_LANG = os.getenv("WA_TEMPLATE_LANG", "pt_BR")
