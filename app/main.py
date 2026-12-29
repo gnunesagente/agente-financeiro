@@ -50,6 +50,11 @@ async def conferir_whatsapp():
     except Exception as e:  # nunca derruba o servidor
         log.warning("Falha ao conferir o WhatsApp: %s", e)
     log.info("Modelo do Claude em uso: %s", await asyncio.to_thread(agent.modelo))
+    if not config.OPENAI_API_KEY:
+        try:
+            await asyncio.to_thread(agent._whisper_local)  # baixa/carrega o modelo de áudio já na partida
+        except Exception as e:
+            log.warning("Whisper local não carregou: %s", e)
 
 
 app = FastAPI(title="Agente Financeiro", lifespan=lifespan)
@@ -149,7 +154,7 @@ async def processar(m: dict):
                     transcrito = await agent.transcrever_audio(dados, mime)
                     texto = f"[áudio transcrito] {transcrito}" if transcrito else None
                     if not texto:
-                        await whatsapp.enviar_texto(numero, "Ainda não consigo ouvir áudio. Pode mandar por texto?")
+                        await whatsapp.enviar_texto(numero, "Não consegui entender o áudio. Pode mandar de novo ou por texto?")
                         return
                 else:
                     midia = (dados, mime)

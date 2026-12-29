@@ -1,6 +1,10 @@
 """O cérebro: manda a mensagem para o Claude, executa as ferramentas e devolve a resposta."""
 import base64
 import json
+import asyncio
+import os
+import tempfile
+import threading
 import logging
 from pathlib import Path
 
@@ -56,19 +60,48 @@ def system_prompt(nome_usuario: str, base: str | None = None) -> str:
               "- Use as ferramentas para gravar e consultar. Nunca diga que lançou algo sem ter chamado a ferramenta.\n")
 
 
+_whisper = None
+_whisper_lock = threading.Lock()
+
+
+def _whisper_local():
+    """Carrega o Whisper local (faster-whisper) uma vez; o modelo fica salvo no volume /data."""
+    global _whisper
+    with _whisper_lock:
+        if _whisper is None:
+            from faster_whisper import WhisperModel
+            pasta = os.path.join(os.path.dirname(config.DB_PATH) or ".", "whisper")
+            _whisper = WhisperModel(config.WHISPER_MODELO, device="cpu", compute_type="int8", download_root=pasta)
+            log.info("Whisper local carregado (%s)", config.WHISPER_MODELO)
+        return _whisper
+
+
+def _transcrever_local(dados: bytes) -> str | None:
+    with tempfile.NamedTemporaryFile(suffix=".ogg") as f:
+        f.write(dados)
+        f.flush()
+        segmentos, _ = _whisper_local().transcribe(f.name, language="pt", beam_size=1, vad_filter=True)
+        texto = " ".join(s.text.strip() for s in segmentos).strip()
+    return texto or None
+
+
 async def transcrever_audio(dados: bytes, mime: str) -> str | None:
-    if not config.OPENAI_API_KEY:
+    """Transcreve o áudio: usa OpenAI se tiver chave; senão, Whisper local no próprio servidor."""
+    if config.OPENAI_API_KEY:
+        ext = "ogg" if "ogg" in mime else mime.split("/")[-1]
+        async with httpx.AsyncClient(timeout=120) as c:
+            r = await c.post("https://api.openai.com/v1/audio/transcriptions",
+                             headers={"Authorization": f"Bearer {config.OPENAI_API_KEY}"},
+                             data={"model": "whisper-1", "language": "pt"},
+                             files={"file": (f"audio.{ext}", dados, mime)})
+        if r.status_code < 400:
+            return r.json().get("text")
+        log.error("transcrição OpenAI falhou: %s", r.text)
+    try:
+        return await asyncio.to_thread(_transcrever_local, dados)
+    except Exception:
+        log.exception("transcrição local falhou")
         return None
-    ext = "ogg" if "ogg" in mime else mime.split("/")[-1]
-    async with httpx.AsyncClient(timeout=120) as c:
-        r = await c.post("https://api.openai.com/v1/audio/transcriptions",
-                         headers={"Authorization": f"Bearer {config.OPENAI_API_KEY}"},
-                         data={"model": "whisper-1", "language": "pt"},
-                         files={"file": (f"audio.{ext}", dados, mime)})
-    if r.status_code >= 400:
-        log.error("transcrição falhou: %s", r.text)
-        return None
-    return r.json().get("text")
 
 
 def montar_conteudo(texto: str | None, midia: tuple[bytes, str] | None, tipo: str, arquivo: str | None) -> list:

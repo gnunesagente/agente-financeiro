@@ -43,6 +43,7 @@ CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-4-5")
 
 # --- Transcrição de áudio (opcional) ---
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+WHISPER_MODELO = os.getenv("WHISPER_MODELO", "small")  # tiny, base, small (local, sem chave)
 
 # --- Banco de dados ---
 DB_PATH = os.getenv("DB_PATH", "/data/financeiro.db")
