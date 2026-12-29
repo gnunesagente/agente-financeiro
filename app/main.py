@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from . import agent, config, db, fornecedores, relatorios, tools, whatsapp
 
@@ -37,6 +37,37 @@ _locks: dict[str, asyncio.Lock] = {}
 @app.get("/")
 def saude():
     return {"ok": True, "servico": "agente-financeiro"}
+
+
+PAGINA_PRIVACIDADE = """<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Política de Privacidade – Agente Financeiro</title>
+<style>body{font-family:Arial,sans-serif;max-width:760px;margin:40px auto;padding:0 16px;line-height:1.55;color:#222}h1{font-size:24px}h2{font-size:18px;margin-top:28px}</style></head><body>
+<h1>Política de Privacidade – Agente Financeiro (Grupo MN)</h1>
+<p>Última atualização: 29/12/2026.</p>
+<p>O Agente Financeiro é um assistente de uso interno do Grupo MN (R H Marchesini Neves Materiais de Construção e G NUNES Areia Pedra &amp; Transportes), que funciona pelo WhatsApp Business. Ele registra contas a pagar e a receber, notas, boletos e comprovantes enviados pelos responsáveis da empresa e por fornecedores cadastrados.</p>
+<h2>Quais dados coletamos</h2>
+<p>Número de telefone e nome de perfil do WhatsApp de quem envia mensagens; o conteúdo das mensagens, imagens, documentos e áudios enviados; e, no caso de fornecedores e freteiros, os dados de cadastro informados (nome, CPF ou CNPJ, banco e chave Pix).</p>
+<h2>Para que usamos</h2>
+<p>Exclusivamente para o controle financeiro interno da empresa: lançar pagamentos e recebimentos, lembrar vencimentos, fazer fechamentos e programar pagamentos a fornecedores. Os dados não são vendidos nem usados para publicidade.</p>
+<h2>Com quem compartilhamos</h2>
+<p>Os dados são processados pela Meta (WhatsApp Business Platform), pela Anthropic (modelo de IA que interpreta as mensagens) e pela Railway (hospedagem do servidor), apenas para o funcionamento do serviço. Não há compartilhamento com outros terceiros, salvo obrigação legal.</p>
+<h2>Armazenamento e segurança</h2>
+<p>Os registros ficam em servidor protegido, com acesso restrito aos responsáveis da empresa, pelo tempo necessário ao controle financeiro e às obrigações fiscais.</p>
+<h2>Seus direitos e exclusão de dados</h2>
+<p>Você pode pedir acesso, correção ou exclusão dos seus dados a qualquer momento, nos termos da LGPD (Lei 13.709/2018), pelo e-mail areiaepedrametro@hotmail.com ou respondendo &quot;excluir meus dados&quot; ao próprio WhatsApp do Financeiro. O pedido é atendido em até 15 dias.</p>
+<h2>Contato</h2>
+<p>R H Marchesini Neves Materiais de Construção – CNPJ 51.226.851/0001-98 – Rua Lúcio de Mendonça, 247, Vila Nina, São Paulo/SP, CEP 02833-000 – areiaepedrametro@hotmail.com</p>
+</body></html>"""
+
+
+@app.get("/privacidade", response_class=HTMLResponse)
+async def privacidade():
+    return PAGINA_PRIVACIDADE
+
+
+@app.get("/exclusao-de-dados", response_class=HTMLResponse)
+async def exclusao_dados():
+    return PAGINA_PRIVACIDADE
 
 
 @app.get("/webhook")
