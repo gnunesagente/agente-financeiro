@@ -35,6 +35,10 @@ def extrair_mensagens(payload: dict) -> list[dict]:
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
+            # trava: só atende mensagens que chegaram no número do Financeiro
+            pid = (value.get("metadata") or {}).get("phone_number_id")
+            if config.WA_PHONE_NUMBER_ID and pid and pid != config.WA_PHONE_NUMBER_ID:
+                continue
             nomes = {c.get("wa_id"): c.get("profile", {}).get("name") for c in value.get("contacts", [])}
             for m in value.get("messages", []):
                 tipo = m.get("type")
