@@ -177,12 +177,18 @@ def responder(numero: str, nome: str, conteudo: list, wa_id: str | None = None, 
     for _ in range(10):  # limite de rodadas de ferramenta
         kw = {"tools": ferramentas} if ferramentas else {}
         resp = client().messages.create(
-            model=modelo(), max_tokens=2000,
+            model=modelo(), max_tokens=16000,   # inclui o raciocínio do modelo: com 2000 a resposta saía vazia
             system=system_prompt(nome, base), messages=msgs, **kw,
         )
+        if resp.stop_reason == "pause_turn":
+            msgs.append({"role": "assistant", "content": [b.model_dump() for b in resp.content]})
+            continue
         if resp.stop_reason != "tool_use":
             texto = "\n".join(b.text for b in resp.content if b.type == "text").strip()
-            db.salvar_mensagem(numero, "assistant", texto or "(sem resposta)")
+            if not texto:
+                log.warning("resposta vazia do modelo (stop_reason=%s)", resp.stop_reason)
+                texto = "Recebi, mas não consegui montar a resposta. Pode mandar de novo?"
+            db.salvar_mensagem(numero, "assistant", texto)
             return texto
         msgs.append({"role": "assistant", "content": [b.model_dump() for b in resp.content]})
         resultados = []
@@ -199,7 +205,7 @@ def responder(numero: str, nome: str, conteudo: list, wa_id: str | None = None, 
 def gerar_texto(instrucao: str, dados: dict) -> str:
     """Usado pelos relatórios automáticos (avisos do dia e fechamento)."""
     resp = client().messages.create(
-        model=modelo(), max_tokens=2500, system=system_prompt("relatório automático"),
+        model=modelo(), max_tokens=16000, system=system_prompt("relatório automático"),
         messages=[{"role": "user", "content": f"{instrucao}\n\nDADOS (JSON):\n{json.dumps(dados, ensure_ascii=False, default=str)}"}],
     )
     return "\n".join(b.text for b in resp.content if b.type == "text").strip()
